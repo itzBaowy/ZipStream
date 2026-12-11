@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import remotezip_core as core
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 
 
 def closest_existing(path):
@@ -115,6 +115,7 @@ class Application:
             scrollbar.configure(command=text.yview)
             text.insert('1.0', content)
             text.configure(state='disabled')
+        return window
 
     def set_busy(self, busy):
         self.busy = busy
@@ -230,9 +231,12 @@ def main():
     if args.ui_smoke: root.withdraw()
     app = Application(root)
     if args.ui_smoke:
+        help_window = app.help()
+        help_window.withdraw()
         root.update_idletasks()
-        result = {'title': root.title(), 'url_blank': app.url.get() == '', 'destination_editable': str(app.destination_entry.cget('state')) == 'normal', 'url_editable': str(app.url_entry.cget('state')) == 'normal', 'version': VERSION}
-        if not all(result[k] for k in ('url_blank', 'destination_editable', 'url_editable')): raise AssertionError(result)
+        from link_help import USAGE, DIRECT_LINKS
+        result = {'title': root.title(), 'url_blank': app.url.get() == '', 'destination_editable': str(app.destination_entry.cget('state')) == 'normal', 'url_editable': str(app.url_entry.cget('state')) == 'normal', 'help_english': 'Start / Resume' in USAGE, 'direct_link_guide': all(term in DIRECT_LINKS for term in ('IDM', 'CHROME OR EDGE', 'Copy URL', 'Preserve log')), 'version': VERSION}
+        if not all(result[k] for k in ('url_blank', 'destination_editable', 'url_editable', 'help_english', 'direct_link_guide')): raise AssertionError(result)
         if args.report: Path(args.report).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         root.destroy()
         return
