@@ -128,7 +128,7 @@ def run(parent=None):
         core.shutil.disk_usage = lambda path: type(usage)(usage.total, usage.total, 0)
         try:
             try: core.extract(url, scratch / 'no-space', lambda **event: None, stop)
-            except RuntimeError as exc: assert 'Khong du cho trong' in str(exc)
+            except RuntimeError as exc: assert 'Not enough free space' in str(exc)
             else: raise AssertionError('insufficient-space check skipped')
         finally:
             core.shutil.disk_usage = original_usage

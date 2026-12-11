@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 def validate_url(url):
     parsed = urlsplit(url)
     if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or any(c in url for c in '\r\n'):
-        raise ValueError('Hay dan link tai ZIP truc tiep bang HTTP/HTTPS, khong kem tai khoan/mat khau.')
+        raise ValueError('Enter a direct HTTP/HTTPS ZIP URL without an embedded username or password.')
 
 
 class DeflateReader(io.RawIOBase):
@@ -39,11 +39,11 @@ class DeflateReader(io.RawIOBase):
         while len(result) < n:
             if self.decoder.eof:
                 if self.decoder.unused_data or self.pending or self.source.pos != self.source.length:
-                    raise IntegrityError('Du lieu Deflate thua byte sau diem ket thuc.')
+                    raise IntegrityError('Unexpected bytes after the end of the Deflate stream.')
                 break
             data = self.pending or self.source.read(CHUNK)
             if not data:
-                raise IntegrityError('Du lieu Deflate bi cat ngan.')
+                raise IntegrityError('The Deflate stream ended prematurely.')
             result.extend(self.decoder.decompress(data, n - len(result)))
             self.pending = self.decoder.unconsumed_tail
         return bytes(result)
@@ -57,7 +57,7 @@ def extract(url, destination, emit, stop):
     root.mkdir(parents=True, exist_ok=True)
     lock_path = root / '.zipstream.lock'
     if lock_path.is_symlink():
-        raise RuntimeError('Duong dan khoa dang la lien ket; hay chon thu muc khac.')
+        raise RuntimeError('The lock path is a symbolic link. Choose a different destination.')
     with lock_path.open('a+b') as lock:
         if lock.tell() == 0:
             lock.write(b'0')
@@ -66,7 +66,7 @@ def extract(url, destination, emit, stop):
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
-            raise RuntimeError('Da co mot cua so dang tai vao thu muc nay.') from exc
+            raise RuntimeError('Another ZipStream window is already downloading into this folder.') from exc
         try:
             return _extract(url, root, emit, stop)
         finally:
@@ -91,7 +91,7 @@ def request_range(url, start, length):
     expected = f'bytes {start}-{start + length - 1}/'
     if r.status != 206 or not cr.startswith(expected):
         r.close()
-        raise RuntimeError('May chu khong tra dung phan file; da dung de tranh tai ca ZIP.')
+        raise RuntimeError('The server did not return the requested byte range. Stopped to avoid downloading the full ZIP.')
     return r
 
 class ResilientRange(io.RawIOBase):
@@ -127,7 +127,7 @@ class ResilientRange(io.RawIOBase):
                 count = min(n if n > 0 else CHUNK, self.window_end - self.pos)
                 data = self.response.read(count)
                 if not data:
-                    raise ConnectionError(f'Mang ngat som tai byte nen {self.pos}/{self.length}')
+                    raise ConnectionError(f'Connection ended early at compressed byte {self.pos}/{self.length}')
                 self.pos += len(data)
                 if self.pos == self.window_end:
                     self._disconnect()
@@ -135,12 +135,12 @@ class ResilientRange(io.RawIOBase):
             except (OSError, http.client.HTTPException) as exc:
                 self._disconnect()
                 if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403, 404, 410):
-                    raise RuntimeError(f'Link tai bi tu choi/het han (HTTP {exc.code}). File hoan tat van duoc giu.') from exc
+                    raise RuntimeError(f'The download link was denied or expired (HTTP {exc.code}). Completed files are preserved.') from exc
                 failures += 1
                 if failures > 12:
-                    raise ConnectionError(f'Khong noi lai duoc sau 12 lan: {exc}') from exc
+                    raise ConnectionError(f'Could not reconnect after 12 attempts: {exc}') from exc
                 if self.notify:
-                    self.notify(f'Mang ngat, tu noi lai lan {failures}/12...')
+                    self.notify(f'Connection interrupted; reconnecting ({failures}/12)…')
                 if self.stop.wait(min(2 ** (failures - 1), 10)):
                     raise Cancelled()
 
@@ -176,11 +176,11 @@ class Remote(io.RawIOBase):
         if n <= 0:
             return b''
         if n > 16 * 1024 ** 2:
-            raise RuntimeError('Danh muc ZIP lon bat thuong.')
+            raise RuntimeError('The ZIP directory exceeds the supported metadata limit.')
         with request_range(self.url, self.pos, n) as r:
             data = r.read(n + 1)
         if len(data) != n:
-            raise RuntimeError('Phan ZIP khong du byte.')
+            raise RuntimeError('The ZIP range response was incomplete.')
         self.pos += n
         return data
 
@@ -189,24 +189,24 @@ def inspect_zip(url):
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'})
     with urllib.request.urlopen(req, timeout=60) as r:
         if r.status != 206:
-            raise RuntimeError('May chu khong ho tro tai tung phan.')
+            raise RuntimeError('The server does not support HTTP byte-range downloads.')
         size = int(r.headers['Content-Range'].split('/')[-1])
         if len(r.read(2)) != 1:
-            raise RuntimeError('Phan ZIP khong hop le.')
+            raise RuntimeError('Invalid ZIP range response.')
     with zipfile.ZipFile(Remote(url, size)) as z:
         return z.infolist()
 
 def safe_target(root, name):
     p = PurePosixPath(name)
     if p.is_absolute() or not p.parts or any((x in ('.', '..') or ':' in x or '\\' in x or x.endswith((' ', '.')) or PureWindowsPath(x).is_reserved() or any(ord(c) < 32 or c in '<>"|?*' for c in x) for x in p.parts)):
-        raise RuntimeError(f'Duong dan ZIP khong an toan: {name}')
+        raise RuntimeError(f'Unsafe ZIP path: {name}')
     target = root.joinpath(*p.parts)
     if not target.resolve().is_relative_to(root.resolve()):
-        raise RuntimeError(f'Duong dan vuot thu muc dich: {name}')
+        raise RuntimeError(f'ZIP path escapes the destination folder: {name}')
     parent = target
     while parent != root:
         if parent.is_symlink() or (hasattr(parent, 'is_junction') and parent.is_junction()):
-            raise RuntimeError(f'Thu muc co lien ket: {parent}')
+            raise RuntimeError(f'A destination path contains a symbolic link or junction: {parent}')
         parent = parent.parent
     return target
 
@@ -228,27 +228,27 @@ def _extract(url, destination, emit, stop):
     import zstandard
     root = Path(destination).resolve()
     root.mkdir(parents=True, exist_ok=True)
-    emit(state='checking', message='Dang doc danh muc ZIP...')
+    emit(state='checking', message='Reading ZIP directory…')
     entries = inspect_zip(url)
     targets, names = ([], set())
     for e in entries:
         target = safe_target(root, e.filename)
         key = str(target).casefold()
         if key in names:
-            raise RuntimeError('ZIP co duong dan trung nhau.')
+            raise RuntimeError('The ZIP contains duplicate paths.')
         names.add(key)
         if e.external_attr >> 16 & 61440 == 40960:
-            raise RuntimeError('ZIP co symbolic link.')
+            raise RuntimeError('ZIP symbolic links are not supported.')
         if e.flag_bits & 1 or e.compress_type not in (0, 8, 93):
-            raise RuntimeError('ZIP ma hoa hoac dung kieu nen chua ho tro.')
+            raise RuntimeError('The ZIP is encrypted or uses an unsupported compression method.')
         targets.append((e, target))
     for e, target in targets:
         if not e.is_dir():
             partial = safe_target(root, e.filename + '.remotezip-part')
             if str(partial).casefold() in names:
-                raise RuntimeError('ZIP co ten file trung voi file tam cua chuong trinh.')
+                raise RuntimeError('A ZIP entry conflicts with a temporary download file.')
         if target == root / '.zipstream.lock':
-            raise RuntimeError('ZIP co ten file danh rieng cho chuong trinh.')
+            raise RuntimeError('A ZIP entry uses a filename reserved by ZipStream.')
     total = sum((e.file_size for e in entries))
     done = 0
     pending = []
@@ -257,12 +257,12 @@ def _extract(url, destination, emit, stop):
             target.mkdir(parents=True, exist_ok=True)
             continue
         if target.exists():
-            emit(state='checking', message=f'Kiem tra file da co: {e.filename}', total=total, done=done)
+            emit(state='checking', message=f'Checking existing file: {e.filename}', total=total, done=done)
 
             def verifying(checked):
-                emit(state='checking', message=f'Kiem tra CRC file da co: {e.filename}', total=total, done=done, file_done=checked, file_total=e.file_size, speed=0, eta=None)
+                emit(state='checking', message=f'Checking existing file CRC: {e.filename}', total=total, done=done, file_done=checked, file_total=e.file_size, speed=0, eta=None)
             if not target.is_file() or target.stat().st_size != e.file_size or crc_file(target, stop, verifying) != e.CRC:
-                raise RuntimeError(f'File da co khac noi dung, khong ghi de: {target}')
+                raise RuntimeError(f'An existing file has different contents. It will not be overwritten: {target}')
             done += e.file_size
         else:
             pending.append((e, target))
@@ -271,10 +271,10 @@ def _extract(url, destination, emit, stop):
         partial = target.with_name(target.name + '.remotezip-part')
         if partial.exists():
             if partial.is_symlink() or not partial.is_file() or partial.stat().st_size > e.file_size:
-                raise RuntimeError(f'File tai do khong hop le: {partial}')
+                raise RuntimeError(f'Invalid partial download file: {partial}')
             saved_partials += partial.stat().st_size
     if shutil.disk_usage(root).free < total - done - saved_partials + RESERVE:
-        raise RuntimeError('Khong du cho trong: can du lieu con lai va 5 GiB du phong.')
+        raise RuntimeError('Not enough free space: the remaining extracted data plus a 5 GiB reserve are required.')
     start, initial = (time.monotonic(), done)
     samples = collections.deque([(start, done)])
     last_emit = 0
@@ -285,12 +285,12 @@ def _extract(url, destination, emit, stop):
         partial = target.with_name(target.name + '.remotezip-part')
         resume_size = partial.stat().st_size if partial.exists() else 0
         recovering = bool(resume_size)
-        emit(state='recovering' if recovering else 'downloading', message=f'Khoi phuc file dang do ({resume_size / 2 ** 30:.2f} GiB): {e.filename}' if recovering else e.filename, total=total, done=done + resume_size, file_done=resume_size, file_total=e.file_size, speed=0, speed_current=0, eta=None)
+        emit(state='recovering' if recovering else 'downloading', message=f'Recovering partial file ({resume_size / 2 ** 30:.2f} GiB): {e.filename}' if recovering else e.filename, total=total, done=done + resume_size, file_done=resume_size, file_total=e.file_size, speed=0, speed_current=0, eta=None)
         if e.compress_size:
             with request_range(url, e.header_offset, 30) as response:
                 header = response.read(31)
             if len(header) != 30 or header[:4] != b'PK\x03\x04':
-                raise RuntimeError('Local header ZIP khong hop le.')
+                raise RuntimeError('Invalid ZIP local header.')
             name_len, extra_len = struct.unpack_from('<HH', header, 26)
             offset = e.header_offset + 30 + name_len + extra_len
             response = ResilientRange(url, offset, e.compress_size, stop, lambda message: emit(state='retrying', message=message))
@@ -306,10 +306,10 @@ def _extract(url, destination, emit, stop):
                     previous_size = size
                     size += len(block)
                     if size > e.file_size:
-                        raise IntegrityError('File giai nen vuot kich thuoc khai bao.')
+                        raise IntegrityError('The extracted file exceeds its declared size.')
                     skip = min(len(block), max(0, resume_size - previous_size))
                     if skip and output.read(skip) != block[:skip]:
-                        raise RuntimeError('File dang do khong khop nguon; da dung va giu nguyen file.')
+                        raise RuntimeError('The saved partial file does not match the source. Stopped and preserved the file.')
                     if skip < len(block):
                         output.write(block[skip:])
                     crc = zlib.crc32(block, crc)
@@ -325,14 +325,14 @@ def _extract(url, destination, emit, stop):
                         while len(samples) > 2 and samples[1][0] < now - 15:
                             samples.popleft()
                         recent = (done + size - samples[0][1]) / max(now - samples[0][0], 0.001)
-                        emit(state='recovering' if recovering else 'downloading', message=f'Khoi phuc: {size / 2 ** 30:.2f}/{resume_size / 2 ** 30:.2f} GiB - {e.filename}' if recovering else e.filename, total=total, done=done + max(size, resume_size), file_done=max(size, resume_size), file_total=e.file_size, speed=rate, speed_current=recent, eta=None if recovering or not recent else (total - done - size) / recent)
+                        emit(state='recovering' if recovering else 'downloading', message=f'Recovering: {size / 2 ** 30:.2f}/{resume_size / 2 ** 30:.2f} GiB - {e.filename}' if recovering else e.filename, total=total, done=done + max(size, resume_size), file_done=max(size, resume_size), file_total=e.file_size, speed=rate, speed_current=recent, eta=None if recovering or not recent else (total - done - size) / recent)
                         last_emit = now
             if size != e.file_size:
-                raise IntegrityError(f"File thieu du lieu: {e.filename}; {size}/{e.file_size} byte; da doc {getattr(response, 'pos', 0)}/{e.compress_size} byte nen")
+                raise IntegrityError(f"Incomplete file: {e.filename}; {size}/{e.file_size} bytes; read {getattr(response, 'pos', 0)}/{e.compress_size} compressed bytes")
             if crc & 4294967295 != e.CRC:
-                raise IntegrityError(f'Sai CRC: {e.filename}; thuc te {crc & 4294967295:08x}, can {e.CRC:08x}')
+                raise IntegrityError(f'CRC mismatch: {e.filename}; got {crc & 4294967295:08x}, expected {e.CRC:08x}')
             if target.exists():
-                raise RuntimeError('File dich vua duoc tao boi chuong trinh khac; khong ghi de.')
+                raise RuntimeError('Another program created the destination file. It will not be overwritten.')
             partial.rename(target)
         except BaseException as exc:
             if partial.exists() and (isinstance(exc, IntegrityError) or partial.stat().st_size == 0):
@@ -343,4 +343,4 @@ def _extract(url, destination, emit, stop):
             response.close()
         done += size
         emit(state='downloading', message=e.filename, total=total, done=done, file_done=size, file_total=e.file_size)
-    emit(state='complete', message=f"Da tai xong va kiem tra CRC {len(entries)} muc. Thu muc: {root}", total=total, done=total)
+    emit(state='complete', message=f"Downloaded and CRC-verified {len(entries)} entries. Folder: {root}", total=total, done=total)
