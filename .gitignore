@@ -1,0 +1,11 @@
+.build-env/
+.venv/
+__pycache__/
+*.pyc
+*.spec
+build/
+dist/
+*.remotezip-part
+.zipstream.lock
+*-test.json
+self-test.json

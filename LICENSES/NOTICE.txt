@@ -1,0 +1,1 @@
+ZipStream bundles Python 3.12.10, Tcl/Tk 8.6 and python-zstandard 0.26.0 (including libzstd). Built with PyInstaller 6.22.3 under its bootloader distribution exception. See the accompanying license texts. The application includes no game files or download credentials.
